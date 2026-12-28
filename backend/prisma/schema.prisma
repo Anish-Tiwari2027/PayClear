@@ -1,0 +1,339 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MerchantRole {
+  OWNER
+  ADMIN
+  DEVELOPER
+  VIEWER
+}
+
+enum PaymentStatus {
+  CREATED
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+enum BillingInterval {
+  DAILY
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+enum SubscriptionStatus {
+  CREATED
+  AUTHENTICATED
+  ACTIVE
+  PENDING
+  HALTED
+  PAUSED
+  CANCELLED
+  COMPLETED
+  EXPIRED
+}
+
+enum WebhookStatus {
+  RECEIVED
+  QUEUED
+  PROCESSING
+  PROCESSED
+  FAILED
+  IGNORED
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+model User {
+  id                  String    @id @default(uuid()) @db.Uuid
+  email               String    @unique
+  passwordHash        String    @map("password_hash")
+  fullName            String    @map("full_name")
+  isActive            Boolean   @default(true) @map("is_active")
+  lastLoginAt         DateTime? @map("last_login_at")
+  resetTokenHash      String?   @map("reset_token_hash")
+  resetTokenExpiresAt DateTime? @map("reset_token_expires_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  memberships   MerchantUser[]
+  refreshTokens RefreshToken[]
+  auditLogs     AuditLog[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  userAgent String?   @map("user_agent")
+  ipAddress String?   @map("ip_address")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model Merchant {
+  id              String   @id @default(uuid()) @db.Uuid
+  businessName    String   @map("business_name")
+  slug            String   @unique
+  businessEmail   String   @map("business_email")
+  website         String?
+  defaultCurrency String   @default("INR") @map("default_currency")
+  webhookUrl      String?  @map("webhook_url")
+  webhookSecret   String?  @map("webhook_secret")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  members           MerchantUser[]
+  customers         Customer[]
+  payments          Payment[]
+  refunds           Refund[]
+  subscriptionPlans SubscriptionPlan[]
+  subscriptions     Subscription[]
+  webhookEvents     WebhookEvent[]
+  idempotencyKeys   IdempotencyKey[]
+  auditLogs         AuditLog[]
+
+  @@map("merchants")
+}
+
+model MerchantUser {
+  id         String       @id @default(uuid()) @db.Uuid
+  merchantId String       @map("merchant_id") @db.Uuid
+  userId     String       @map("user_id") @db.Uuid
+  role       MerchantRole @default(OWNER)
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([merchantId, userId])
+  @@index([userId])
+  @@index([merchantId])
+  @@map("merchant_users")
+}
+
+model Customer {
+  id         String   @id @default(uuid()) @db.Uuid
+  merchantId String   @map("merchant_id") @db.Uuid
+  name       String
+  email      String
+  phone      String?
+  company    String?
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  merchant      Merchant       @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  payments      Payment[]
+  subscriptions Subscription[]
+
+  @@unique([merchantId, email])
+  @@index([merchantId, createdAt])
+  @@index([merchantId, name])
+  @@map("customers")
+}
+
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  merchantId        String        @map("merchant_id") @db.Uuid
+  customerId        String        @map("customer_id") @db.Uuid
+  subscriptionId    String?       @map("subscription_id") @db.Uuid
+  amount            Int           // Stored in integer minor units (e.g., paise/cents)
+  refundedAmount    Int           @default(0) @map("refunded_amount")
+  currency          String        @default("INR")
+  status            PaymentStatus @default(CREATED)
+  method            String?
+  description       String?
+  provider          String        @default("razorpay")
+  razorpayOrderId   String?       @unique @map("razorpay_order_id")
+  razorpayPaymentId String?       @unique @map("razorpay_payment_id")
+  razorpaySignature String?       @map("razorpay_signature")
+  failureCode       String?       @map("failure_code")
+  failureReason     String?       @map("failure_reason")
+  idempotencyKey    String?       @map("idempotency_key")
+  metadata          Json?
+  capturedAt        DateTime?     @map("captured_at")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  merchant     Merchant      @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  customer     Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  refunds      Refund[]
+
+  @@index([merchantId, createdAt])
+  @@index([merchantId, status])
+  @@index([customerId])
+  @@index([subscriptionId])
+  @@map("payments")
+}
+
+model Refund {
+  id               String       @id @default(uuid()) @db.Uuid
+  merchantId       String       @map("merchant_id") @db.Uuid
+  paymentId        String       @map("payment_id") @db.Uuid
+  amount           Int          // Stored in integer minor units
+  currency         String
+  status           RefundStatus @default(PENDING)
+  reason           String?
+  razorpayRefundId String?      @unique @map("razorpay_refund_id")
+  failureReason    String?      @map("failure_reason")
+  processedAt      DateTime?    @map("processed_at")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  payment  Payment  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([merchantId, createdAt])
+  @@index([paymentId])
+  @@index([status])
+  @@map("refunds")
+}
+
+model SubscriptionPlan {
+  id             String          @id @default(uuid()) @db.Uuid
+  merchantId     String          @map("merchant_id") @db.Uuid
+  name           String
+  description    String?
+  amount         Int             // Stored in integer minor units
+  currency       String          @default("INR")
+  interval       BillingInterval @default(MONTHLY)
+  intervalCount  Int             @default(1) @map("interval_count")
+  razorpayPlanId String?         @map("razorpay_plan_id")
+  isActive       Boolean         @default(true) @map("is_active")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  merchant      Merchant       @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  subscriptions Subscription[]
+
+  @@index([merchantId, isActive])
+  @@map("subscription_plans")
+}
+
+model Subscription {
+  id                     String             @id @default(uuid()) @db.Uuid
+  merchantId             String             @map("merchant_id") @db.Uuid
+  customerId             String             @map("customer_id") @db.Uuid
+  planId                 String             @map("plan_id") @db.Uuid
+  status                 SubscriptionStatus @default(CREATED)
+  razorpaySubscriptionId String?            @unique @map("razorpay_subscription_id")
+  currentPeriodStart     DateTime           @map("current_period_start")
+  currentPeriodEnd       DateTime           @map("current_period_end")
+  nextBillingAt          DateTime?          @map("next_billing_at")
+  cancelAtPeriodEnd      Boolean            @default(false) @map("cancel_at_period_end")
+  cancelledAt            DateTime?          @map("cancelled_at")
+  totalCycles            Int?               @map("total_cycles")
+  paidCycles             Int                @default(0) @map("paid_cycles")
+  createdAt              DateTime           @default(now()) @map("created_at")
+  updatedAt              DateTime           @updatedAt @map("updated_at")
+
+  merchant Merchant         @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  customer Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  plan     SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  payments Payment[]
+
+  @@index([merchantId, status])
+  @@index([customerId])
+  @@index([nextBillingAt])
+  @@map("subscriptions")
+}
+
+model WebhookEvent {
+  id             String        @id @default(uuid()) @db.Uuid
+  merchantId     String?       @map("merchant_id") @db.Uuid
+  provider       String        @default("razorpay")
+  eventId        String        @unique @map("event_id")
+  eventType      String        @map("event_type")
+  payload        Json
+  signature      String
+  signatureValid Boolean       @map("signature_valid")
+  status         WebhookStatus @default(RECEIVED)
+  attempts       Int           @default(0)
+  lastError      String?       @map("last_error")
+  processedAt    DateTime?     @map("processed_at")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  merchant Merchant? @relation(fields: [merchantId], references: [id], onDelete: SetNull)
+
+  @@index([merchantId, createdAt])
+  @@index([eventType, status])
+  @@map("webhook_events")
+}
+
+model IdempotencyKey {
+  id             String            @id @default(uuid()) @db.Uuid
+  merchantId     String            @map("merchant_id") @db.Uuid
+  key            String
+  requestPath    String            @map("request_path")
+  requestMethod  String            @map("request_method")
+  requestHash    String            @map("request_hash")
+  status         IdempotencyStatus @default(IN_PROGRESS)
+  responseStatus Int?              @map("response_status")
+  responseBody   Json?             @map("response_body")
+  paymentId      String?           @map("payment_id") @db.Uuid
+  expiresAt      DateTime          @map("expires_at")
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@unique([merchantId, key, requestPath])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  merchantId   String   @map("merchant_id") @db.Uuid
+  userId       String?  @map("user_id") @db.Uuid
+  action       String
+  resourceType String   @map("resource_type")
+  resourceId   String?  @map("resource_id")
+  details      Json?
+  ipAddress    String?  @map("ip_address")
+  userAgent    String?  @map("user_agent")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  user     User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([merchantId, createdAt])
+  @@index([resourceType, resourceId])
+  @@map("audit_logs")
+}
